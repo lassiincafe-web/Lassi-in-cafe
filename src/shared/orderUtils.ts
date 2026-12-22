@@ -245,3 +245,104 @@ export function buildWhatsAppClickToChatUrl(
   const cleanDigits = recipientDigits.replace(/\D/g, '');
   return `https://wa.me/${cleanDigits}?text=${encodeURIComponent(receiptText)}`;
 }
+
+export const DIRECT_WHATSAPP_ORDER_NUMBER = '918105272711';
+
+export const CABINET_ORDER_OPTIONS = [
+  'Cabinet 1',
+  'Cabinet 2',
+  'Cabinet 3',
+  'Cabinet 4 - Birthday Hall',
+  'Cabinet 5 - Family Hall',
+  'Cabinet 6',
+  'Cabinet 7',
+  'Cabinet 8',
+  'Cabinet 9',
+  'Cabinet 10',
+] as const;
+
+export function formatKolkataOrderDateTime(date: Date = new Date()): string {
+  const datePart = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+
+  const timePart = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  })
+    .format(date)
+    .toUpperCase();
+
+  return `${datePart}, ${timePart}`;
+}
+
+export function buildDirectWhatsAppOrderMessage(params: {
+  customerName: string;
+  customerPhone: string;
+  cabinet: string;
+  dateTimeIst: string;
+  paymentMethod: string;
+  items: CartItem[];
+}): string {
+  const totals = calculateCartTotals(params.items);
+  const itemLines = params.items
+    .map((item) => {
+      const lineTotal = Math.round(item.unitPrice * item.quantity);
+      const itemLabel = item.selectedComboOption
+        ? `${item.name} (${item.selectedComboOption})`
+        : item.name;
+      return `${item.quantity} x ${itemLabel} - Rs ${lineTotal}`;
+    })
+    .join('\n');
+
+  return [
+    '*NEW ORDER - Lassi In Cafe*',
+    'Customer Details:',
+    `Name: ${params.customerName.trim()}`,
+    `Phone: ${params.customerPhone.trim()}`,
+    `Cabinet: ${params.cabinet.trim()}`,
+    `Date & Time: ${params.dateTimeIst.trim()}`,
+    '',
+    'Order Items:',
+    itemLines,
+    '',
+    `Total Dishes: ${totals.distinctProducts}`,
+    `Total Items: ${totals.totalUnits}`,
+    `Grand Bill: Rs ${Math.round(totals.grandTotal)}`,
+    `Payment: ${params.paymentMethod.trim()}`,
+    '',
+    'Thank you for visiting Lassi In Cafe! We loved serving you. We hope to see you again soon - your next visit will be even more special!',
+  ].join('\n');
+}
+
+export function buildDirectWhatsAppOrderUrl(params: {
+  customerName: string;
+  customerPhone: string;
+  cabinet: string;
+  dateTimeIst?: string;
+  paymentMethod: string;
+  items: CartItem[];
+}): { message: string; url: string; total: number; dateTimeIst: string } {
+  const totals = calculateCartTotals(params.items);
+  const dateTimeIst = params.dateTimeIst ?? formatKolkataOrderDateTime(new Date());
+  const message = buildDirectWhatsAppOrderMessage({
+    ...params,
+    dateTimeIst,
+  });
+  const url = `https://wa.me/${DIRECT_WHATSAPP_ORDER_NUMBER}?text=${encodeURIComponent(
+    message,
+  )}`;
+  return {
+    message,
+    url,
+    total: totals.grandTotal,
+    dateTimeIst,
+  };
+}
+
+

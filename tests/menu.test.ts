@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import http from 'node:http';
 import {
   AUTHORITATIVE_MENU_ITEMS,
   DEFAULT_SEATING_INVENTORY,
@@ -15,7 +14,6 @@ import {
   calculateCartTotals,
   calculateProductUnitPrice,
   formatWhatsAppOrderReceipt,
-  getKolkataTimestampParts,
   isTimeWithinBusinessHours,
   normalizeIndianMobile,
 } from '../src/shared/orderUtils.ts';
@@ -182,114 +180,86 @@ test('Indian mobile validation, business hours check, and Part 12 WhatsApp recei
   assert.equal(WHATSAPP_RECIPIENTS.length, 3);
 });
 
-test('Server API: rejects invalid orders, prevents unauthenticated admin access, and creates valid orders with 3 recipients', async () => {
-  process.env['SKIP_SERVER_LISTEN'] = 'true';
-  const { createApp } = await import('../server.ts');
-  const app = createApp();
+test('Direct WhatsApp order builder: uses Cabinet, auto IST Date & Time, real cart items only, encodes wa.me/918105272711 URL, and resets cleanly to 0', async () => {
+  const {
+    buildDirectWhatsAppOrderUrl,
+    CABINET_ORDER_OPTIONS,
+    DIRECT_WHATSAPP_ORDER_NUMBER,
+    formatKolkataOrderDateTime,
+  } = await import('../src/shared/orderUtils.ts');
 
-  const server = await new Promise<http.Server>((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  assert.equal(CABINET_ORDER_OPTIONS.length, 10);
+  assert.ok(CABINET_ORDER_OPTIONS.includes('Cabinet 4 - Birthday Hall'));
+  assert.ok(CABINET_ORDER_OPTIONS.includes('Cabinet 5 - Family Hall'));
+
+  const istStamp = formatKolkataOrderDateTime(new Date('2026-12-22T16:45:00Z'));
+  assert.equal(istStamp, '22 Dec 2026, 10:15 PM');
+
+  const liveCart = [
+    {
+      lineKey: 'eat_piz_chicken::size:Large',
+      productId: 'eat_piz_chicken',
+      name: 'Chicken Pizza (Large)',
+      categoryId: 'eating-items' as const,
+      subsectionId: 'eating-pizza',
+      unitPrice: 280,
+      quantity: 2,
+      selectedSize: 'Large' as const,
+    },
+    {
+      lineKey: 'cmb_light_meal::combo:300 ml Belgian Chocolate Milkshake',
+      productId: 'cmb_light_meal',
+      name: 'Light Meal',
+      categoryId: 'meal-combos' as const,
+      subsectionId: 'meal-combos',
+      unitPrice: 169,
+      quantity: 1,
+      selectedComboOption: '300 ml Belgian Chocolate Milkshake',
+    },
+  ];
+
+  const { message, url, total } = buildDirectWhatsAppOrderUrl({
+    customerName: 'Kavya Shetty',
+    customerPhone: '9845012345',
+    cabinet: 'Cabinet 4 - Birthday Hall',
+    dateTimeIst: istStamp,
+    paymentMethod: 'UPI (GPay / PhonePe / Paytm)',
+    items: liveCart,
   });
 
-  try {
-    const address = server.address();
-    assert.ok(address && typeof address === 'object');
-    const baseUrl = `http://127.0.0.1:${address.port}`;
+  // Total = 2 * 280 + 1 * 169 = 729
+  assert.equal(total, 729);
+  assert.ok(message.startsWith('*NEW ORDER - Lassi In Cafe*\nCustomer Details:\n'));
+  assert.ok(message.includes('Name: Kavya Shetty'));
+  assert.ok(message.includes('Phone: 9845012345'));
+  assert.ok(message.includes('Cabinet: Cabinet 4 - Birthday Hall'));
+  assert.ok(message.includes('Date & Time: 22 Dec 2026, 10:15 PM'));
+  assert.ok(message.includes('Order Items:\n2 x Chicken Pizza (Large) - Rs 560'));
+  assert.ok(
+    message.includes(
+      '1 x Light Meal (300 ml Belgian Chocolate Milkshake) - Rs 169',
+    ),
+  );
+  assert.ok(message.includes('Total Dishes: 2'));
+  assert.ok(message.includes('Total Items: 3'));
+  assert.ok(message.includes('Grand Bill: Rs 729'));
+  assert.ok(message.includes('Payment: UPI (GPay / PhonePe / Paytm)'));
+  assert.ok(
+    message.includes(
+      'Thank you for visiting Lassi In Cafe! We loved serving you. We hope to see you again soon - your next visit will be even more special!',
+    ),
+  );
+  assert.ok(!message.includes('Mango Lassi'));
+  assert.ok(!message.includes('260'));
 
-    // 1. Admin route blocks unauthenticated requests
-    const adminRes = await fetch(`${baseUrl}/api/admin/dashboard`);
-    assert.equal(adminRes.status, 401);
+  assert.equal(DIRECT_WHATSAPP_ORDER_NUMBER, '918105272711');
+  assert.ok(url.startsWith('https://wa.me/918105272711?text='));
+  assert.equal(decodeURIComponent(url.split('?text=')[1] ?? ''), message);
 
-    // 2. Reject invalid seating (Cabinet 4)
-    const nowKolkata = getKolkataTimestampParts();
-    const badSeatingRes = await fetch(`${baseUrl}/api/orders`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        customerName: 'Test Guest',
-        customerPhone: '9876543210',
-        visitDate: nowKolkata.isoDateLocal,
-        visitTime: '14:00',
-        seatingId: 'cabinet-4',
-        items: [{ productId: 'drk_las_sweet_lassi', quantity: 1 }],
-      }),
-    });
-    assert.equal(badSeatingRes.status, 400);
-
-    // 3. Reject missing required combo beverage selection
-    const badComboRes = await fetch(`${baseUrl}/api/orders`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        customerName: 'Test Guest',
-        customerPhone: '9876543210',
-        visitDate: nowKolkata.isoDateLocal,
-        visitTime: '14:00',
-        seatingId: 'cabinet-1',
-        items: [{ productId: 'cmb_light_meal', quantity: 1 }],
-      }),
-    });
-    assert.equal(badComboRes.status, 400);
-
-    // 4. Create valid order with Pizza Large + Combo Choice and verify server recalculates price
-    const validRes = await fetch(`${baseUrl}/api/orders`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        customerName: 'Test Guest',
-        customerPhone: '9876543210',
-        visitDate: nowKolkata.isoDateLocal,
-        visitTime: '15:30',
-        seatingId: 'family-corner',
-        idempotencyKey: `test_${Date.now()}`,
-        items: [
-          {
-            productId: 'eat_piz_chicken',
-            quantity: 1,
-            selectedSize: 'Large',
-            unitPrice: 1, // manipulated client price must be ignored by server
-          },
-          {
-            productId: 'cmb_light_meal',
-            quantity: 2,
-            selectedComboOption: '300 ml Belgian Chocolate Milkshake',
-          },
-        ],
-      }),
-    });
-    assert.equal(validRes.status, 201);
-    const created = (await validRes.json()) as {
-      order: {
-        orderId: string;
-        grandTotal: number;
-        totalUnits: number;
-        distinctProducts: number;
-        notifications: Array<{ recipientPhone: string; clickToChatUrl?: string }>;
-      };
-      accessToken: string;
-    };
-
-    // Server must compute 280 (Large Chicken Pizza) + 2 * 169 (Light Meal) = 618
-    assert.equal(created.order.grandTotal, 618);
-    assert.equal(created.order.totalUnits, 3);
-    assert.equal(created.order.distinctProducts, 2);
-    assert.equal(created.order.notifications.length, 3);
-    assert.deepEqual(
-      created.order.notifications.map((n) => n.recipientPhone),
-      ['+91 8105272711', '+91 7026867557', '+91 8197273733'],
-    );
-
-    // 5. Token-protected order lookup
-    const unauthLookup = await fetch(`${baseUrl}/api/orders/${created.order.orderId}`);
-    assert.equal(unauthLookup.status, 401);
-
-    const authLookup = await fetch(
-      `${baseUrl}/api/orders/${created.order.orderId}?token=${encodeURIComponent(
-        created.accessToken,
-      )}`,
-    );
-    assert.equal(authLookup.status, 200);
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
+  // After clearing cart, calculated total must reset to 0
+  const clearedTotals = calculateCartTotals([]);
+  assert.equal(clearedTotals.grandTotal, 0);
+  assert.equal(clearedTotals.totalUnits, 0);
+  assert.equal(clearedTotals.distinctProducts, 0);
 });
+

@@ -24,7 +24,6 @@ import {
 import type {
   CafeSettings,
   CartItem,
-  CatalogOverride,
   MenuCategory,
   MenuItem,
   MenuSubsection,
@@ -38,19 +37,6 @@ export interface ToastMessage {
   id: string;
   tone: 'success' | 'info' | 'warning' | 'error';
   message: string;
-}
-
-interface BootstrapResponse {
-  categories: MenuCategory[];
-  subsections: MenuSubsection[];
-  products: MenuItem[];
-  seatingInventory: SeatingOption[];
-  settings: CafeSettings;
-  whatsapp: {
-    mode: 'whatsapp_cloud_api' | 'click_to_chat_fallback';
-    cloudApiConfigured: boolean;
-    recipientCount: number;
-  };
 }
 
 interface CafeActionsValue {
@@ -131,22 +117,28 @@ function loadStoredCart(): CartItem[] {
   }
 }
 
+function purgeStoredCart(): void {
+  try {
+    window.localStorage.removeItem(CART_STORAGE_KEY);
+    window.sessionStorage.removeItem(CART_STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors gracefully
+  }
+}
+
 export const CafeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentPath, setCurrentPath] = useState<string>(() => {
     return window.location.pathname + window.location.search;
   });
-  const [loadingCatalog, setLoadingCatalog] = useState<boolean>(false);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [categories, setCategories] = useState<MenuCategory[]>(MENU_CATEGORIES);
-  const [subsections, setSubsections] = useState<MenuSubsection[]>(MENU_SUBSECTIONS);
-  const [products, setProducts] = useState<MenuItem[]>(AUTHORITATIVE_MENU_ITEMS);
-  const [seatingInventory, setSeatingInventory] = useState<SeatingOption[]>(
-    DEFAULT_SEATING_INVENTORY,
-  );
-  const [settings, setSettings] = useState<CafeSettings>(DEFAULT_CAFE_SETTINGS);
-  const [whatsappMode, setWhatsappMode] = useState<
-    'whatsapp_cloud_api' | 'click_to_chat_fallback'
-  >('click_to_chat_fallback');
+
+  const categories = MENU_CATEGORIES;
+  const subsections = MENU_SUBSECTIONS;
+  const products = AUTHORITATIVE_MENU_ITEMS;
+  const seatingInventory = DEFAULT_SEATING_INVENTORY;
+  const settings = DEFAULT_CAFE_SETTINGS;
+  const loadingCatalog = false;
+  const catalogError = null;
+  const whatsappMode: 'whatsapp_cloud_api' | 'click_to_chat_fallback' = 'click_to_chat_fallback';
 
   const [cart, setCart] = useState<CartItem[]>(() => loadStoredCart());
   const [isCartOpen, setCartOpen] = useState(false);
@@ -186,7 +178,7 @@ export const CafeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setToasts((prev) => [...prev.slice(-2), { id, tone, message }]);
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3200);
+      }, 3400);
     },
     [],
   );
@@ -213,143 +205,22 @@ export const CafeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Persist cart to localStorage across navigation & refresh
+  // Persist active cart across browsing; purge storage immediately whenever cart is empty
   useEffect(() => {
     try {
-      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+      if (cart.length === 0) {
+        window.localStorage.removeItem(CART_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+      }
     } catch {
       // Ignore storage quota errors gracefully
     }
   }, [cart]);
 
-  const syncFirestoreOverridesLazily = useCallback(async () => {
-    try {
-      const [{ collection, getDocs, limit, query }, { db }] = await Promise.all([
-        import('firebase/firestore'),
-        import('../lib/firebase.ts'),
-      ]);
-
-      const [overridesSnap, seatingSnap, settingsSnap] = await Promise.all([
-        getDocs(query(collection(db, 'catalog_overrides'), limit(300))),
-        getDocs(query(collection(db, 'seating_options'), limit(50))),
-        getDocs(query(collection(db, 'cafe_settings'), limit(5))),
-      ]);
-
-      if (!overridesSnap.empty) {
-        const overrideMap = new Map<string, CatalogOverride>();
-        overridesSnap.forEach((d) => {
-          const val = d.data() as CatalogOverride;
-          overrideMap.set(val.productId, val);
-        });
-        setProducts((prev) =>
-          prev.map((p) => {
-            const ov = overrideMap.get(p.id);
-            if (!ov) return p;
-            return {
-              ...p,
-              name: ov.name ?? p.name,
-              price: ov.price ?? p.price,
-              available: ov.available,
-              imageUrl: ov.imageUrl ?? p.imageUrl,
-            };
-          }),
-        );
-      }
-
-      if (!seatingSnap.empty) {
-        const seatMap = new Map<string, SeatingOption>();
-        seatingSnap.forEach((d) => {
-          const val = d.data() as SeatingOption;
-          seatMap.set(val.seatingId, val);
-        });
-        setSeatingInventory((prev) =>
-          prev
-            .map((s) => seatMap.get(s.seatingId) ?? s)
-            .sort((a, b) => a.displayOrder - b.displayOrder),
-        );
-      }
-
-      if (!settingsSnap.empty) {
-        const first = settingsSnap.docs[0]?.data() as Partial<CafeSettings> | undefined;
-        if (first) {
-          setSettings((prev) => ({ ...prev, ...first }));
-        }
-      }
-    } catch {
-      // Non-fatal if Firestore rules or offline cache fails for public read
-    }
-  }, []);
-
   const refreshBootstrap = useCallback(async () => {
-    setCatalogError(null);
-    try {
-      const res = await fetch('/api/bootstrap');
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const data = (await res.json()) as BootstrapResponse;
-
-      setCategories(data.categories);
-      setSubsections(data.subsections);
-      setProducts(data.products);
-      setSeatingInventory(data.seatingInventory);
-      setSettings(data.settings);
-      setWhatsappMode(data.whatsapp.mode);
-    } catch (error) {
-      console.error('Failed to load catalog:', error);
-      setCatalogError(
-        'Could not sync latest menu updates from the server. Showing verified menu catalog.',
-      );
-    } finally {
-      setLoadingCatalog(false);
-    }
+    // Pure static frontend catalog — no backend API calls required
   }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    void refreshBootstrap().then(() => {
-      if (cancelled) return;
-      // Defer heavy Firestore SDK chunk load until after initial paint & idle on mobile
-      const win = window as Window & {
-        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-        cancelIdleCallback?: (id: number) => void;
-      };
-      if (win.requestIdleCallback) {
-        const idleId = win.requestIdleCallback(() => {
-          if (!cancelled) void syncFirestoreOverridesLazily();
-        }, { timeout: 2500 });
-        return () => win.cancelIdleCallback?.(idleId);
-      }
-      const timerId = window.setTimeout(() => {
-        if (!cancelled) void syncFirestoreOverridesLazily();
-      }, 900);
-      return () => window.clearTimeout(timerId);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshBootstrap, syncFirestoreOverridesLazily]);
-
-  // Synchronize cart unit prices & names against authoritative catalog if prices changed
-  useEffect(() => {
-    if (products.length === 0) return;
-    const byId = new Map(products.map((p) => [p.id, p]));
-    setCart((prev) => {
-      let changed = false;
-      const next = prev.map((line) => {
-        const prod = byId.get(line.productId);
-        if (!prod) return line;
-        const expectedPrice = calculateProductUnitPrice(prod, line.selectedSize);
-        const expectedName = getDisplayProductName(prod, line.selectedSize);
-        if (line.unitPrice !== expectedPrice || line.name !== expectedName) {
-          changed = true;
-          return { ...line, unitPrice: expectedPrice, name: expectedName };
-        }
-        return line;
-      });
-      return changed ? next : prev;
-    });
-  }, [products]);
 
   const unavailableCartItems = useMemo(() => {
     const byId = new Map(products.map((p) => [p.id, p]));
@@ -438,7 +309,9 @@ export const CafeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const nextQty = target.quantity + delta;
         if (nextQty <= 0) {
           pushToast(`Removed ${target.name} from your order`, 'info');
-          return prev.filter((item) => item.lineKey !== lineKey);
+          const next = prev.filter((item) => item.lineKey !== lineKey);
+          if (next.length === 0) purgeStoredCart();
+          return next;
         }
         if (nextQty > 50) return prev;
         return prev.map((item) =>
@@ -456,13 +329,19 @@ export const CafeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (target) {
           pushToast(`Removed ${target.name} from your order`, 'info');
         }
-        return prev.filter((item) => item.lineKey !== lineKey);
+        const next = prev.filter((item) => item.lineKey !== lineKey);
+        if (next.length === 0) purgeStoredCart();
+        return next;
       });
     },
     [pushToast],
   );
 
   const clearCart = useCallback(() => {
+    // Synchronously purge persistent storage BEFORE/WITH state reset so page refresh never restores old items
+    purgeStoredCart();
+    qtyMapRef.current = new Map();
+    qtyListenersRef.current.forEach((listener) => listener());
     setCart([]);
   }, []);
 

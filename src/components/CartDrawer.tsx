@@ -1,26 +1,35 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
-  Calendar,
+  Armchair,
+  CheckCircle2,
   Clock,
-  Loader2,
+  CreditCard,
+  MessageCircle,
   Minus,
+  Phone,
   Plus,
   ShoppingBag,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
 import { useCafe } from '../context/CafeContext.tsx';
 import {
-  format24hTo12h,
+  buildDirectWhatsAppOrderUrl,
+  CABINET_ORDER_OPTIONS,
   formatInr,
-  getKolkataTimestampParts,
-  isTimeWithinBusinessHours,
+  formatKolkataOrderDateTime,
   normalizeIndianMobile,
 } from '../shared/orderUtils.ts';
-import type { OrderRecord } from '../shared/types.ts';
 import { ProductVisual } from './ProductVisual.tsx';
+
+const PAYMENT_OPTIONS = [
+  'Cash on Delivery',
+  'UPI (GPay / PhonePe / Paytm)',
+  'Pay at Café',
+  'Card',
+] as const;
 
 export const CartDrawer: React.FC = () => {
   const {
@@ -28,182 +37,117 @@ export const CartDrawer: React.FC = () => {
     setCartOpen,
     cart,
     cartTotals,
-    unavailableCartItems,
     updateLineQuantity,
     removeCartLine,
     clearCart,
-    seatingInventory,
-    settings,
     navigate,
     pushToast,
   } = useCafe();
 
-  const [step, setStep] = useState<'cart' | 'checkout'>('cart');
+  const [step, setStep] = useState<'cart' | 'checkout' | 'sent'>('cart');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
-  const [visitDate, setVisitDate] = useState('');
-  const [visitTime, setVisitTime] = useState('');
-  const [seatingId, setSeatingId] = useState('');
+  const [cabinet, setCabinet] = useState('');
+  const [autoDateTime, setAutoDateTime] = useState(() => formatKolkataOrderDateTime());
+  const [paymentMethod, setPaymentMethod] = useState<string>(PAYMENT_OPTIONS[0]);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [idempotencyKey, setIdempotencyKey] = useState(() =>
-    typeof crypto !== 'undefined' && crypto.randomUUID
-      ? crypto.randomUUID()
-      : `${Date.now()}_${Math.random().toString(36).slice(2)}`,
-  );
 
-  const activeSeating = useMemo(
-    () =>
-      seatingInventory
-        .filter((s) => s.active)
-        .sort((a, b) => a.displayOrder - b.displayOrder),
-    [seatingInventory],
-  );
-
-  // Prepopulate visit date and time with current Asia/Kolkata local time when opening checkout
+  // Keep auto Date & Time fresh in IST while viewing checkout
   useEffect(() => {
-    if (!isCartOpen) return;
-    const now = getKolkataTimestampParts();
-    setVisitDate((prev) => prev || now.isoDateLocal);
-    setVisitTime((prev) => {
-      if (prev) return prev;
-      return isTimeWithinBusinessHours(now.time24Local, settings)
-        ? now.time24Local
-        : settings.openingTime;
-    });
-    if (!seatingId && activeSeating.length > 0) {
-      setSeatingId(activeSeating[0].seatingId);
-    }
-  }, [isCartOpen, settings, activeSeating, seatingId]);
+    if (!isCartOpen || step !== 'checkout') return;
+    setAutoDateTime(formatKolkataOrderDateTime(new Date()));
+    const timer = window.setInterval(() => {
+      setAutoDateTime(formatKolkataOrderDateTime(new Date()));
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [isCartOpen, step]);
 
-  // Reset to cart view whenever drawer reopens
+  // Reset form & step cleanly whenever drawer closes
   useEffect(() => {
     if (!isCartOpen) {
       setStep('cart');
-      setSubmitError(null);
       setFieldErrors({});
     }
   }, [isCartOpen]);
 
   if (!isCartOpen) return null;
 
-  const validateCheckoutFields = (): boolean => {
+  const validateForm = (): { valid: boolean; formattedPhone: string } => {
     const errors: Record<string, string> = {};
-    const now = getKolkataTimestampParts();
 
     if (customerName.trim().length < 2) {
-      errors.customerName = 'Please enter your full name (at least 2 characters).';
+      errors.customerName = 'Please enter customer name (at least 2 characters).';
     }
 
     const phoneResult = normalizeIndianMobile(customerPhone);
     if (!phoneResult.valid) {
-      errors.customerPhone = 'Enter a valid 10-digit Indian mobile number.';
+      errors.customerPhone = 'Enter a valid 10-digit mobile number.';
     }
 
-    if (!visitDate) {
-      errors.visitDate = 'Please choose your visit date.';
-    } else if (visitDate < now.isoDateLocal) {
-      errors.visitDate = 'Visit date cannot be in the past.';
+    if (!cabinet) {
+      errors.cabinet = 'Please select cabinet';
     }
 
-    if (!visitTime) {
-      errors.visitTime = 'Please choose your visit time.';
-    } else if (!isTimeWithinBusinessHours(visitTime, settings)) {
-      errors.visitTime = `Please pick a time between ${format24hTo12h(
-        settings.openingTime,
-      )} and ${format24hTo12h(settings.closingTime)}.`;
-    }
-
-    if (!seatingId || !activeSeating.some((s) => s.seatingId === seatingId)) {
-      errors.seatingId = 'Please select an available seating preference.';
+    if (!paymentMethod.trim()) {
+      errors.paymentMethod = 'Please select payment method.';
     }
 
     setFieldErrors(errors);
-    return Object.keys(errors).length === 0;
+    return {
+      valid: Object.keys(errors).length === 0,
+      formattedPhone: phoneResult.digits10,
+    };
   };
 
-  const handleSubmitOrder = async (e: React.FormEvent) => {
+  const openWhatsAppTab = (url: string) => {
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
+  const handleConfirmOrder = (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
-    setSubmitError(null);
 
     if (cart.length === 0) {
-      setSubmitError('Your cart is empty.');
+      setStep('cart');
       return;
     }
 
-    if (unavailableCartItems.length > 0) {
-      setSubmitError(
-        'One or more items in your cart are currently unavailable. Please remove them before submitting.',
-      );
+    const { valid, formattedPhone } = validateForm();
+    if (!valid) {
       return;
     }
 
-    if (!validateCheckoutFields()) {
-      return;
-    }
+    // Capture exact current IST Date & Time at moment of confirmation
+    const exactDateTimeIst = formatKolkataOrderDateTime(new Date());
 
-    setSubmitting(true);
-    try {
-      const response = await fetch('/api/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customerName: customerName.trim(),
-          customerPhone: customerPhone.trim(),
-          visitDate,
-          visitTime,
-          seatingId,
-          idempotencyKey,
-          items: cart.map((line) => ({
-            productId: line.productId,
-            quantity: line.quantity,
-            selectedSize: line.selectedSize,
-            selectedComboOption: line.selectedComboOption,
-          })),
-        }),
-      });
+    // Build WhatsApp message dynamically from real live cart state & form data only
+    const { url } = buildDirectWhatsAppOrderUrl({
+      customerName: customerName.trim(),
+      customerPhone: formattedPhone,
+      cabinet,
+      dateTimeIst: exactDateTimeIst,
+      paymentMethod: paymentMethod.trim(),
+      items: cart,
+    });
 
-      const payload = (await response.json().catch(() => ({}))) as {
-        order?: OrderRecord;
-        accessToken?: string;
-        error?: string;
-        fieldErrors?: Record<string, string>;
-      };
+    // 1. Open WhatsApp directly
+    openWhatsAppTab(url);
 
-      if (!response.ok || !payload.order || !payload.accessToken) {
-        if (payload.fieldErrors) {
-          setFieldErrors(payload.fieldErrors);
-        }
-        setSubmitError(
-          payload.error ??
-            'Could not submit your order. Your cart items have been safely preserved.',
-        );
-        return;
-      }
+    // 2. Immediately clear cart (and localStorage), clear form fields, reset total to 0
+    clearCart();
+    setCustomerName('');
+    setCustomerPhone('');
+    setCabinet('');
+    setPaymentMethod(PAYMENT_OPTIONS[0]);
+    setFieldErrors({});
+    setStep('sent');
 
-      // Fresh idempotency key for next future order
-      setIdempotencyKey(
-        typeof crypto !== 'undefined' && crypto.randomUUID
-          ? crypto.randomUUID()
-          : `${Date.now()}_${Math.random().toString(36).slice(2)}`,
-      );
-      clearCart();
-      setCartOpen(false);
-      pushToast(`Order ${payload.order.orderId} submitted`, 'success');
-      navigate(
-        `/order/confirmation?id=${encodeURIComponent(
-          payload.order.orderId,
-        )}&token=${encodeURIComponent(payload.accessToken)}`,
-      );
-    } catch {
-      setSubmitError(
-        'Network interruption while submitting your order. Your cart has been preserved—please try again.',
-      );
-    } finally {
-      setSubmitting(false);
-    }
+    pushToast('Order opened in WhatsApp - Press Send', 'success');
   };
 
   return (
@@ -211,11 +155,15 @@ export const CartDrawer: React.FC = () => {
       className="fixed inset-0 z-50 flex justify-end bg-[#171310]/80 md:bg-[#171310]/60 md:backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-label={step === 'cart' ? 'Your Order Cart' : 'Customer Order & Visit Scheduling'}
+      aria-label={
+        step === 'cart'
+          ? 'Your Order Cart'
+          : step === 'checkout'
+          ? 'Order Details'
+          : 'Order Opened in WhatsApp'
+      }
     >
-      <div
-        className="w-full sm:max-w-lg h-full bg-[#F8F3E9] text-[#171310] shadow-2xl flex flex-col border-l border-[#D9CBB6]"
-      >
+      <div className="w-full sm:max-w-lg h-full bg-[#F8F3E9] text-[#171310] shadow-2xl flex flex-col border-l border-[#D9CBB6]">
         {/* Drawer Header */}
         <div className="px-5 py-4 bg-[#171310] text-[#F8F3E9] border-b border-[#D6B779]/25 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5">
@@ -231,7 +179,11 @@ export const CartDrawer: React.FC = () => {
             )}
             <ShoppingBag className="w-5 h-5 text-[#D6B779]" />
             <h2 className="font-display text-2xl font-semibold">
-              {step === 'cart' ? 'Your Order Cart' : 'Visit & Order Details'}
+              {step === 'cart'
+                ? 'Your Order Cart'
+                : step === 'checkout'
+                ? 'Order Details'
+                : 'WhatsApp Ready'}
             </h2>
           </div>
 
@@ -246,7 +198,32 @@ export const CartDrawer: React.FC = () => {
         </div>
 
         {/* Drawer Body */}
-        {cart.length === 0 ? (
+        {step === 'sent' ? (
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-5">
+            <div className="w-16 h-16 rounded-full bg-[#171310] flex items-center justify-center text-[#D6B779]">
+              <CheckCircle2 className="w-8 h-8" />
+            </div>
+            <div className="space-y-2">
+              <h3 className="font-display text-3xl font-semibold text-[#171310]">
+                Order opened in WhatsApp - Press Send
+              </h3>
+              <p className="text-sm text-[#452D20] max-w-sm leading-relaxed">
+                Please tap Send inside WhatsApp to send your order to Lassi n Café Chikmagalur.
+                Your cart and total have been reset to ₹0.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setCartOpen(false);
+                navigate('/menu');
+              }}
+              className="px-6 py-3 min-h-[44px] rounded-md bg-[#171310] text-[#E7D4A7] hover:bg-[#352419] text-xs font-semibold uppercase tracking-[0.12em] transition-colors"
+            >
+              Browse Menu
+            </button>
+          </div>
+        ) : cart.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
             <div className="w-14 h-14 rounded-full bg-[#EEE4D3] flex items-center justify-center text-[#B99559]">
               <ShoppingBag className="w-6 h-6" />
@@ -264,7 +241,7 @@ export const CartDrawer: React.FC = () => {
                 setCartOpen(false);
                 navigate('/menu');
               }}
-              className="px-5 py-2.5 rounded-md bg-[#171310] text-[#E7D4A7] text-xs font-semibold uppercase tracking-[0.1em]"
+              className="px-5 py-2.5 min-h-[44px] rounded-md bg-[#171310] text-[#E7D4A7] text-xs font-semibold uppercase tracking-[0.1em]"
             >
               Browse Menu
             </button>
@@ -272,35 +249,13 @@ export const CartDrawer: React.FC = () => {
         ) : step === 'cart' ? (
           <>
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {unavailableCartItems.length > 0 && (
-                <div
-                  role="alert"
-                  className="rounded-lg bg-[#9B2C2C]/10 border border-[#9B2C2C]/40 p-3.5 text-xs text-[#742020] flex items-start gap-2.5"
-                >
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-semibold">Unavailable items detected</p>
-                    <p className="mt-0.5">
-                      Please remove{' '}
-                      {unavailableCartItems.map((i) => i.name).join(', ')} before placing your
-                      order.
-                    </p>
-                  </div>
-                </div>
-              )}
-
               {cart.map((line) => {
-                const isUnavailable = unavailableCartItems.some(
-                  (u) => u.lineKey === line.lineKey,
-                );
                 const lineSubtotal = line.unitPrice * line.quantity;
 
                 return (
                   <div
                     key={line.lineKey}
-                    className={`rounded-xl bg-[#FFFDF9] border p-3.5 flex gap-3.5 ${
-                      isUnavailable ? 'border-[#9B2C2C]/60' : 'border-[#D9CBB6]'
-                    }`}
+                    className="rounded-xl bg-[#FFFDF9] border border-[#D9CBB6] p-3.5 flex gap-3.5"
                   >
                     <ProductVisual
                       productId={line.productId}
@@ -407,49 +362,46 @@ export const CartDrawer: React.FC = () => {
 
               <button
                 type="button"
-                disabled={unavailableCartItems.length > 0}
                 onClick={() => setStep('checkout')}
-                className="w-full min-h-[48px] rounded-md bg-[#171310] text-[#E7D4A7] hover:bg-[#352419] disabled:opacity-50 disabled:cursor-not-allowed font-semibold text-xs uppercase tracking-[0.12em] transition-colors"
+                className="w-full min-h-[48px] rounded-md bg-[#171310] text-[#E7D4A7] hover:bg-[#352419] font-semibold text-xs uppercase tracking-[0.12em] transition-colors"
               >
                 Place Order
               </button>
             </div>
           </>
         ) : (
-          /* Step 2: Customer Order & Visit Scheduling Form */
-          <form onSubmit={handleSubmitOrder} className="flex-1 flex flex-col overflow-hidden">
+          /* Step 2: 3-Field Order Form + Auto Date & Time + Payment Method */
+          <form
+            noValidate
+            onSubmit={handleConfirmOrder}
+            className="flex-1 flex flex-col overflow-hidden"
+          >
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {submitError && (
-                <div
-                  role="alert"
-                  className="rounded-lg bg-[#9B2C2C]/10 border border-[#9B2C2C]/40 p-3.5 text-xs text-[#742020]"
-                >
-                  {submitError}
-                </div>
-              )}
-
               <div className="space-y-4">
                 <div>
                   <label
                     htmlFor="customer-name"
                     className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#352419] mb-1.5"
                   >
-                    Customer Full Name
+                    Customer Name
                   </label>
-                  <input
-                    id="customer-name"
-                    type="text"
-                    required
-                    value={customerName}
-                    onChange={(e) => {
-                      setCustomerName(e.target.value);
-                      if (fieldErrors.customerName) {
-                        setFieldErrors((p) => ({ ...p, customerName: '' }));
-                      }
-                    }}
-                    placeholder="Enter your full name"
-                    className="w-full min-h-[44px] px-3.5 rounded-md bg-white border border-[#D9CBB6] text-sm text-[#171310] focus:outline-none focus:border-[#B99559]"
-                  />
+                  <div className="relative">
+                    <User className="w-4 h-4 text-[#B99559] absolute left-3 top-3.5 pointer-events-none" />
+                    <input
+                      id="customer-name"
+                      type="text"
+                      required
+                      value={customerName}
+                      onChange={(e) => {
+                        setCustomerName(e.target.value);
+                        if (fieldErrors.customerName) {
+                          setFieldErrors((p) => ({ ...p, customerName: '' }));
+                        }
+                      }}
+                      placeholder="Enter your name"
+                      className="w-full min-h-[44px] pl-9 pr-3.5 rounded-md bg-white border border-[#D9CBB6] text-sm text-[#171310] focus:outline-none focus:border-[#B99559]"
+                    />
+                  </div>
                   {fieldErrors.customerName && (
                     <p className="mt-1 text-xs text-[#9B2C2C]">{fieldErrors.customerName}</p>
                   )}
@@ -460,130 +412,123 @@ export const CartDrawer: React.FC = () => {
                     htmlFor="customer-phone"
                     className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#352419] mb-1.5"
                   >
-                    Mobile Number (India)
+                    Customer Phone
                   </label>
-                  <input
-                    id="customer-phone"
-                    type="tel"
-                    inputMode="numeric"
-                    required
-                    value={customerPhone}
-                    onChange={(e) => {
-                      setCustomerPhone(e.target.value);
-                      if (fieldErrors.customerPhone) {
-                        setFieldErrors((p) => ({ ...p, customerPhone: '' }));
-                      }
-                    }}
-                    placeholder="10-digit mobile number (e.g. 9876543210)"
-                    className="w-full min-h-[44px] px-3.5 rounded-md bg-white border border-[#D9CBB6] text-sm text-[#171310] font-mono focus:outline-none focus:border-[#B99559]"
-                  />
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-[#B99559] absolute left-3 top-3.5 pointer-events-none" />
+                    <input
+                      id="customer-phone"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      required
+                      value={customerPhone}
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/\D/g, '').slice(0, 10);
+                        setCustomerPhone(digits);
+                        if (fieldErrors.customerPhone) {
+                          setFieldErrors((p) => ({ ...p, customerPhone: '' }));
+                        }
+                      }}
+                      placeholder="10-digit mobile number"
+                      className="w-full min-h-[44px] pl-9 pr-3.5 rounded-md bg-white border border-[#D9CBB6] text-sm text-[#171310] font-mono focus:outline-none focus:border-[#B99559]"
+                    />
+                  </div>
                   {fieldErrors.customerPhone && (
                     <p className="mt-1 text-xs text-[#9B2C2C]">{fieldErrors.customerPhone}</p>
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div>
-                    <label
-                      htmlFor="visit-date"
-                      className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#352419] mb-1.5"
+                <div>
+                  <label
+                    htmlFor="cabinet-selection"
+                    className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#352419] mb-1.5"
+                  >
+                    Cabinet
+                  </label>
+                  <div className="relative">
+                    <Armchair className="w-4 h-4 text-[#B99559] absolute left-3 top-3.5 pointer-events-none" />
+                    <select
+                      id="cabinet-selection"
+                      required
+                      value={cabinet}
+                      onChange={(e) => {
+                        setCabinet(e.target.value);
+                        if (fieldErrors.cabinet) {
+                          setFieldErrors((p) => ({ ...p, cabinet: '' }));
+                        }
+                      }}
+                      className="w-full min-h-[44px] pl-9 pr-3.5 rounded-md bg-white border border-[#D9CBB6] text-sm text-[#171310] focus:outline-none focus:border-[#B99559]"
                     >
-                      Visit Date
-                    </label>
-                    <div className="relative">
-                      <Calendar className="w-4 h-4 text-[#B99559] absolute left-3 top-3.5 pointer-events-none" />
-                      <input
-                        id="visit-date"
-                        type="date"
-                        required
-                        min={getKolkataTimestampParts().isoDateLocal}
-                        value={visitDate}
-                        onChange={(e) => {
-                          setVisitDate(e.target.value);
-                          if (fieldErrors.visitDate) {
-                            setFieldErrors((p) => ({ ...p, visitDate: '' }));
-                          }
-                        }}
-                        className="w-full min-h-[44px] pl-9 pr-3 rounded-md bg-white border border-[#D9CBB6] text-sm text-[#171310] focus:outline-none focus:border-[#B99559]"
-                      />
-                    </div>
-                    {fieldErrors.visitDate && (
-                      <p className="mt-1 text-xs text-[#9B2C2C]">{fieldErrors.visitDate}</p>
-                    )}
+                      <option value="">Select Cabinet</option>
+                      {CABINET_ORDER_OPTIONS.map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
                   </div>
+                  {fieldErrors.cabinet && (
+                    <p className="mt-1 text-xs text-[#9B2C2C]">{fieldErrors.cabinet}</p>
+                  )}
+                </div>
 
-                  <div>
-                    <label
-                      htmlFor="visit-time"
-                      className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#352419] mb-1.5"
-                    >
-                      Visit Time
-                    </label>
-                    <div className="relative">
-                      <Clock className="w-4 h-4 text-[#B99559] absolute left-3 top-3.5 pointer-events-none" />
-                      <input
-                        id="visit-time"
-                        type="time"
-                        required
-                        min={settings.openingTime}
-                        max={settings.closingTime}
-                        value={visitTime}
-                        onChange={(e) => {
-                          setVisitTime(e.target.value);
-                          if (fieldErrors.visitTime) {
-                            setFieldErrors((p) => ({ ...p, visitTime: '' }));
-                          }
-                        }}
-                        className="w-full min-h-[44px] pl-9 pr-3 rounded-md bg-white border border-[#D9CBB6] text-sm text-[#171310] focus:outline-none focus:border-[#B99559]"
-                      />
-                    </div>
-                    {fieldErrors.visitTime ? (
-                      <p className="mt-1 text-xs text-[#9B2C2C]">{fieldErrors.visitTime}</p>
-                    ) : (
-                      <p className="mt-1 text-[11px] text-[#A99B8A]">
-                        Hours: {format24hTo12h(settings.openingTime)}–
-                        {format24hTo12h(settings.closingTime)}
-                      </p>
-                    )}
+                <div>
+                  <label
+                    htmlFor="auto-datetime"
+                    className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#352419] mb-1.5"
+                  >
+                    Date &amp; Time (Auto IST)
+                  </label>
+                  <div className="relative">
+                    <Clock className="w-4 h-4 text-[#B99559] absolute left-3 top-3.5 pointer-events-none" />
+                    <input
+                      id="auto-datetime"
+                      type="text"
+                      readOnly
+                      disabled
+                      value={autoDateTime}
+                      aria-readonly="true"
+                      className="w-full min-h-[44px] pl-9 pr-3.5 rounded-md bg-[#EEE4D3]/70 border border-[#D9CBB6] text-sm text-[#352419] font-mono tabular-nums cursor-not-allowed"
+                    />
                   </div>
                 </div>
 
                 <div>
                   <label
-                    htmlFor="seating-selection"
+                    htmlFor="payment-method"
                     className="block text-xs font-semibold uppercase tracking-[0.08em] text-[#352419] mb-1.5"
                   >
-                    Seating Selection
+                    Payment Method
                   </label>
-                  <select
-                    id="seating-selection"
-                    required
-                    value={seatingId}
-                    onChange={(e) => {
-                      setSeatingId(e.target.value);
-                      if (fieldErrors.seatingId) {
-                        setFieldErrors((p) => ({ ...p, seatingId: '' }));
-                      }
-                    }}
-                    className="w-full min-h-[44px] px-3.5 rounded-md bg-white border border-[#D9CBB6] text-sm text-[#171310] focus:outline-none focus:border-[#B99559]"
-                  >
-                    {activeSeating.map((seat) => (
-                      <option key={seat.seatingId} value={seat.seatingId}>
-                        {seat.displayName}
-                        {seat.availabilityNote ? ` (${seat.availabilityNote})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                  {fieldErrors.seatingId && (
-                    <p className="mt-1 text-xs text-[#9B2C2C]">{fieldErrors.seatingId}</p>
+                  <div className="relative">
+                    <CreditCard className="w-4 h-4 text-[#B99559] absolute left-3 top-3.5 pointer-events-none" />
+                    <select
+                      id="payment-method"
+                      required
+                      value={paymentMethod}
+                      onChange={(e) => {
+                        setPaymentMethod(e.target.value);
+                        if (fieldErrors.paymentMethod) {
+                          setFieldErrors((p) => ({ ...p, paymentMethod: '' }));
+                        }
+                      }}
+                      className="w-full min-h-[44px] pl-9 pr-3.5 rounded-md bg-white border border-[#D9CBB6] text-sm text-[#171310] focus:outline-none focus:border-[#B99559]"
+                    >
+                      {PAYMENT_OPTIONS.map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {fieldErrors.paymentMethod && (
+                    <p className="mt-1 text-xs text-[#9B2C2C]">{fieldErrors.paymentMethod}</p>
                   )}
-                  <p className="mt-1.5 text-[11px] text-[#452D20]">
-                    Requested visit time and seating details are subject to restaurant confirmation.
-                  </p>
                 </div>
               </div>
 
-              {/* Order Summary */}
+              {/* Real Live Order Summary */}
               <div className="rounded-xl bg-[#FFFDF9] border border-[#D9CBB6] p-4 space-y-2.5">
                 <h3 className="font-sans text-xs uppercase tracking-[0.14em] font-semibold text-[#B99559]">
                   Selected Order Summary
@@ -596,7 +541,10 @@ export const CartDrawer: React.FC = () => {
                     >
                       <div className="text-[#171310]">
                         <span className="font-medium">{line.name}</span>
-                        <span className="text-[#A99B8A]"> × {line.quantity}</span>
+                        <span className="text-[#A99B8A]">
+                          {' '}
+                          × {line.quantity} ({formatInr(line.unitPrice)})
+                        </span>
                         {line.selectedComboOption && (
                           <span className="block text-[11px] text-[#452D20]">
                             Drink: {line.selectedComboOption}
@@ -611,35 +559,23 @@ export const CartDrawer: React.FC = () => {
                 </ul>
                 <div className="pt-2 border-t border-[#D9CBB6] flex items-center justify-between text-sm font-semibold text-[#171310]">
                   <span>
-                    Grand Total ({cartTotals.totalUnits} units · {cartTotals.distinctProducts}{' '}
-                    items)
+                    Total ({cartTotals.totalUnits}{' '}
+                    {cartTotals.totalUnits === 1 ? 'unit' : 'units'})
                   </span>
                   <span className="font-mono tabular-nums">
                     {formatInr(cartTotals.grandTotal)}
                   </span>
                 </div>
               </div>
-
-              <p className="text-[11px] text-[#A99B8A] leading-relaxed">
-                Privacy &amp; Order Transparency: Your contact details are collected solely to
-                process your café order and visit request. No online payment is collected here.
-              </p>
             </div>
 
             <div className="p-5 bg-[#FFFDF9] border-t border-[#D9CBB6] shrink-0">
               <button
                 type="submit"
-                disabled={submitting}
-                className="w-full min-h-[48px] rounded-md bg-[#171310] text-[#E7D4A7] hover:bg-[#352419] disabled:opacity-60 font-semibold text-xs uppercase tracking-[0.12em] transition-colors inline-flex items-center justify-center gap-2"
+                className="w-full min-h-[48px] rounded-md bg-[#171310] text-[#E7D4A7] hover:bg-[#352419] font-semibold text-xs uppercase tracking-[0.12em] transition-colors inline-flex items-center justify-center gap-2"
               >
-                {submitting ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Submitting Order...</span>
-                  </>
-                ) : (
-                  <span>Confirm &amp; Submit Order · {formatInr(cartTotals.grandTotal)}</span>
-                )}
+                <MessageCircle className="w-4 h-4 text-[#D6B779]" />
+                <span>CONFIRM ORDER · {formatInr(cartTotals.grandTotal)}</span>
               </button>
             </div>
           </form>
