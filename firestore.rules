@@ -1,0 +1,157 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'lassiincafe@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidCatalogOverride(data) {
+      return data.keys().hasAll(['productId', 'available', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'name', 'price', 'available', 'imageUrl', 'updatedAt'])
+        && isValidId(data.productId)
+        && data.available is bool
+        && data.updatedAt is string && data.updatedAt.size() >= 4 && data.updatedAt.size() <= 64
+        && (!('name' in data) || (data.name is string && data.name.size() >= 1 && data.name.size() <= 160))
+        && (!('price' in data) || (data.price is number && data.price >= 0 && data.price <= 100000))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500));
+    }
+
+    function isValidSeatingOption(data) {
+      return data.keys().hasAll(['seatingId', 'displayName', 'active', 'displayOrder', 'updatedAt'])
+        && data.keys().hasOnly(['seatingId', 'displayName', 'active', 'availabilityNote', 'displayOrder', 'updatedAt'])
+        && isValidId(data.seatingId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.active is bool
+        && data.displayOrder is number && data.displayOrder >= 0 && data.displayOrder <= 1000
+        && data.updatedAt is string && data.updatedAt.size() >= 4 && data.updatedAt.size() <= 64
+        && (!('availabilityNote' in data) || (data.availabilityNote is string && data.availabilityNote.size() <= 200));
+    }
+
+    function isValidCafeSettings(data) {
+      return data.keys().hasAll(['openingTime', 'closingTime', 'contactPhone', 'updatedAt'])
+        && data.keys().hasOnly(['openingTime', 'closingTime', 'contactPhone', 'googleReviewsUrl', 'googleMapsUrl', 'updatedAt'])
+        && data.openingTime is string && data.openingTime.size() >= 4 && data.openingTime.size() <= 10
+        && data.closingTime is string && data.closingTime.size() >= 4 && data.closingTime.size() <= 10
+        && data.contactPhone is string && data.contactPhone.size() >= 6 && data.contactPhone.size() <= 32
+        && data.updatedAt is string && data.updatedAt.size() >= 4 && data.updatedAt.size() <= 64
+        && (!('googleReviewsUrl' in data) || (data.googleReviewsUrl is string && data.googleReviewsUrl.size() <= 500))
+        && (!('googleMapsUrl' in data) || (data.googleMapsUrl is string && data.googleMapsUrl.size() <= 500));
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+        'orderId', 'customerName', 'customerPhone', 'orderDate', 'orderTime',
+        'visitDate', 'visitTime', 'seatingId', 'seatingName',
+        'totalUnits', 'distinctProducts', 'grandTotal', 'orderStatus', 'createdAtIso'
+      ])
+        && data.keys().hasOnly([
+          'orderId', 'customerName', 'customerPhone', 'orderDate', 'orderTime',
+          'visitDate', 'visitTime', 'seatingId', 'seatingName',
+          'totalUnits', 'distinctProducts', 'grandTotal', 'orderStatus',
+          'internalNotes', 'createdAtIso'
+        ])
+        && isValidId(data.orderId)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() >= 10 && data.customerPhone.size() <= 20
+        && data.orderDate is string && data.orderDate.size() >= 8 && data.orderDate.size() <= 20
+        && data.orderTime is string && data.orderTime.size() >= 5 && data.orderTime.size() <= 20
+        && data.visitDate is string && data.visitDate.size() >= 8 && data.visitDate.size() <= 20
+        && data.visitTime is string && data.visitTime.size() >= 4 && data.visitTime.size() <= 20
+        && isValidId(data.seatingId)
+        && data.seatingName is string && data.seatingName.size() >= 1 && data.seatingName.size() <= 100
+        && data.totalUnits is number && data.totalUnits >= 1 && data.totalUnits <= 500
+        && data.distinctProducts is number && data.distinctProducts >= 1 && data.distinctProducts <= 200
+        && data.grandTotal is number && data.grandTotal >= 1 && data.grandTotal <= 500000
+        && data.orderStatus in ['pending', 'accepted', 'completed', 'cancelled']
+        && data.createdAtIso is string && data.createdAtIso.size() >= 8 && data.createdAtIso.size() <= 64
+        && (!('internalNotes' in data) || (data.internalNotes is string && data.internalNotes.size() <= 1000));
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role'])
+        && data.keys().hasOnly(['uid', 'email', 'role'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 200
+        && data.role == 'admin';
+    }
+
+    match /catalog_overrides/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(productId) && isValidCatalogOverride(incoming()) && incoming().productId == productId;
+      allow update: if isAdmin() && isValidId(productId) && isValidCatalogOverride(incoming())
+        && incoming().productId == existing().productId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'price', 'available', 'imageUrl', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    match /seating_options/{seatingId} {
+      allow get: if isValidId(seatingId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(seatingId) && isValidSeatingOption(incoming()) && incoming().seatingId == seatingId;
+      allow update: if isAdmin() && isValidId(seatingId) && isValidSeatingOption(incoming())
+        && incoming().seatingId == existing().seatingId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'active', 'availabilityNote', 'displayOrder', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(seatingId);
+    }
+
+    match /cafe_settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(settingId) && isValidCafeSettings(incoming());
+      allow update: if isAdmin() && isValidId(settingId) && isValidCafeSettings(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['openingTime', 'closingTime', 'contactPhone', 'googleReviewsUrl', 'googleMapsUrl', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /orders/{orderId} {
+      allow get: if isAdmin() && isValidId(orderId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(orderId) && isValidOrder(incoming()) && incoming().orderId == orderId;
+      allow update: if isAdmin() && isValidId(orderId) && isValidOrder(incoming())
+        && incoming().orderId == existing().orderId
+        && incoming().createdAtIso == existing().createdAtIso
+        && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'internalNotes']);
+      allow delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow get: if isAdmin() && isValidId(uid);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(uid) && isValidAdminUser(incoming()) && incoming().uid == uid;
+      allow delete: if false;
+    }
+
+    match /test/connection {
+      allow read: if false;
+    }
+  }
+}

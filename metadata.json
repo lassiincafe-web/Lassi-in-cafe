@@ -1,0 +1,6 @@
+{
+  "name": "Lassi n Café Chikmagalur",
+  "description": "A cozy dessert restaurant offering delicious shakes, beverages, café food, snacks, meals, desserts, and premium cakes in Chikmagalur.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

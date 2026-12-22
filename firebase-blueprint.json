@@ -1,0 +1,235 @@
+{
+  "entities": {
+    "CatalogOverride": {
+      "title": "CatalogOverride",
+      "description": "Admin-managed product price, availability, name, and image overrides for the authoritative menu.",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "price": {
+          "type": "number"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        }
+      },
+      "required": ["productId", "available", "updatedAt"]
+    },
+    "SeatingOption": {
+      "title": "SeatingOption",
+      "description": "Configurable café seating inventory entry.",
+      "type": "object",
+      "properties": {
+        "seatingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "availabilityNote": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "displayOrder": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        }
+      },
+      "required": ["seatingId", "displayName", "active", "displayOrder", "updatedAt"]
+    },
+    "CafeSettings": {
+      "title": "CafeSettings",
+      "description": "Configurable café operating hours, contact details, and public links.",
+      "type": "object",
+      "properties": {
+        "openingTime": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 10
+        },
+        "closingTime": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 10
+        },
+        "contactPhone": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32
+        },
+        "googleReviewsUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "googleMapsUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        }
+      },
+      "required": ["openingTime", "closingTime", "contactPhone", "updatedAt"]
+    },
+    "CafeOrder": {
+      "title": "CafeOrder",
+      "description": "Customer order and visit scheduling record synchronized for administrative persistence.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20
+        },
+        "orderDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "orderTime": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "visitDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "visitTime": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "seatingId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "seatingName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "totalUnits": {
+          "type": "number"
+        },
+        "distinctProducts": {
+          "type": "number"
+        },
+        "grandTotal": {
+          "type": "number"
+        },
+        "orderStatus": {
+          "type": "string",
+          "enum": ["pending", "accepted", "completed", "cancelled"]
+        },
+        "internalNotes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAtIso": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "orderId",
+        "customerName",
+        "customerPhone",
+        "orderDate",
+        "orderTime",
+        "visitDate",
+        "visitTime",
+        "seatingId",
+        "seatingName",
+        "totalUnits",
+        "distinctProducts",
+        "grandTotal",
+        "orderStatus",
+        "createdAtIso"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized café administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["uid", "email", "role"]
+    }
+  },
+  "firestore": {
+    "/catalog_overrides/{productId}": {
+      "schema": { "$ref": "#/entities/CatalogOverride" },
+      "description": "Publicly readable menu availability and price overrides managed by admins."
+    },
+    "/seating_options/{seatingId}": {
+      "schema": { "$ref": "#/entities/SeatingOption" },
+      "description": "Publicly readable café seating inventory managed by admins."
+    },
+    "/cafe_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CafeSettings" },
+      "description": "Publicly readable business settings managed by admins."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/CafeOrder" },
+      "description": "Private customer order and visit request records accessible only to verified admins."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized administrator registry."
+    }
+  }
+}
