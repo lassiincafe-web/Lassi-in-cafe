@@ -6,6 +6,8 @@ import { Footer } from './components/Footer.tsx';
 import { ToastHost } from './components/ToastHost.tsx';
 import { BottomCartBar } from './components/BottomCartBar.tsx';
 import { CartDrawer } from './components/CartDrawer.tsx';
+import { SplashScreen } from './components/SplashScreen.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 
 // Route-level code splitting for secondary routes
@@ -96,6 +98,7 @@ const AppShell: React.FC = () => {
       {!cleanPath.startsWith('/admin') && <Footer />}
       <BottomCartBar />
       <CartDrawer />
+      <OfflineIndicator />
       <ToastHost />
     </div>
   );
@@ -105,6 +108,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <CafeProvider>
+        <SplashScreen />
         <AppShell />
       </CafeProvider>
     </ErrorBoundary>

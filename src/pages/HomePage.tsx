@@ -13,6 +13,7 @@ import { HERO_IMAGE_PATH, INTERIOR_IMAGE_PATH } from '../data/imageManifest.ts';
 import { BUSINESS_INFO, FEATURED_PRODUCT_IDS } from '../shared/menuData.ts';
 import { format24hTo12h } from '../shared/orderUtils.ts';
 import { ProductCard } from '../components/ProductCard.tsx';
+import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
 
 export const HomePage: React.FC = () => {
   const { navigate, categories, products, settings } = useCafe();
@@ -117,6 +118,7 @@ export const HomePage: React.FC = () => {
               >
                 Visit Our Café
               </button>
+              <PWAInstallButton />
             </div>
           </div>
         </div>
